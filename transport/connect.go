@@ -4,6 +4,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +15,9 @@ import (
 	"github.com/payam-foundation/dotvpn-wire/auth"
 	"github.com/payam-foundation/dotvpn-wire/transport/udpframe"
 )
+
+// RetryAfterFull is the Retry-After value (seconds) sent with a 503 ErrFull reply.
+const RetryAfterFull = "60"
 
 // ConnectHandler serves the Firefox-style data plane: an HTTP CONNECT request
 // carrying "Proxy-Authorization: Bearer <jwt>". It is identical on HTTP/2 and
@@ -60,6 +64,9 @@ func ConnectHandler(b Backend, decoy http.Handler) http.Handler {
 			up, err = b.Dial(r.Context(), user, authority)
 		}
 		if err != nil {
+			if errors.Is(err, ErrFull) {
+				w.Header().Set("Retry-After", RetryAfterFull)
+			}
 			w.WriteHeader(StatusFromError(err))
 			return
 		}

@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -120,6 +121,20 @@ const ParamUDP = "udp"
 // UDP reports whether the node behind e advertises UDP flows.
 func (e Endpoint) UDP() bool { return e.Params[ParamUDP] == "1" }
 
+// ParamWeight in Endpoint.Params is the control-assigned share of fresh load
+// the endpoint should take, 5..100 percent. Absent means unknown (full weight).
+const ParamWeight = "w"
+
+// Weight is the endpoint's load weight as a 0..1 fraction; endpoints without
+// a weight rank as 1.
+func (e Endpoint) Weight() float64 {
+	n, err := strconv.Atoi(e.Params[ParamWeight])
+	if err != nil || n <= 0 {
+		return 1
+	}
+	return float64(min(n, 100)) / 100
+}
+
 // HeaderNet marks a CONNECT request as a UDP flow on h2 and h3. It is read
 // only after the bearer token authenticates, so unauthenticated probes never
 // see anything but the decoy.
@@ -178,7 +193,10 @@ var (
 	ErrUnauthorized = errors.New("transport: proxy authentication required")
 	ErrForbidden    = errors.New("transport: destination not allowed")
 	ErrBusy         = errors.New("transport: too many streams")
-	ErrBadGateway   = errors.New("transport: upstream unreachable")
+	// ErrFull means the node or relay admits no new members right now (HTTP 503).
+	// Unlike ErrBusy, which is one user over its own cap, another server may work.
+	ErrFull       = errors.New("transport: server full")
+	ErrBadGateway = errors.New("transport: upstream unreachable")
 )
 
 // StatusError is a non-success reply from the node.
@@ -214,6 +232,8 @@ func ErrorFromStatusBody(code int, body string) error {
 		return ErrForbidden
 	case http.StatusTooManyRequests:
 		return ErrBusy
+	case http.StatusServiceUnavailable:
+		return ErrFull
 	case http.StatusBadGateway:
 		return ErrBadGateway
 	}
@@ -231,6 +251,8 @@ func StatusFromError(err error) int {
 		return http.StatusForbidden
 	case errors.Is(err, ErrBusy):
 		return http.StatusTooManyRequests
+	case errors.Is(err, ErrFull):
+		return http.StatusServiceUnavailable
 	}
 	return http.StatusBadGateway
 }

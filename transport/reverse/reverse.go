@@ -19,6 +19,9 @@ package reverse
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
+	crand "crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -119,6 +122,54 @@ func ReadNodeID(r io.Reader) (string, error) {
 	return string(b), err
 }
 
+// fullLen is the size of a relay "full" reply. It has the shape of a handshake
+// responder reply (33-byte hello with no padding, then an 80-byte sealed
+// signature), so the bytes on the wire look like any other session start.
+const fullLen = 33 + 80
+
+func fullTag(knock, nonce []byte) []byte {
+	m := hmac.New(sha256.New, knock)
+	m.Write([]byte("dotvpn relay full"))
+	m.Write(nonce)
+	return m.Sum(nil)
+}
+
+// WriteFull answers a client that reached a full relay. knock is the client
+// knock key the relay classified the peer by, so only a holder of it can
+// verify the reply. Call it only after classification (ADR-015): a prober
+// without a valid knock never gets here and sees the decoy.
+func WriteFull(w io.Writer, knock []byte) error {
+	b := make([]byte, fullLen)
+	if _, err := crand.Read(b); err != nil {
+		return err
+	}
+	b[32] = b[31] // pad length byte (0 ^ b[31]): reads as an unpadded hello
+	copy(b[33:], fullTag(knock, b[:32]))
+	_, err := w.Write(b)
+	return err
+}
+
+// isFull reports whether got (the first bytes read from the relay) is a
+// WriteFull reply for knock.
+func isFull(got, knock []byte) bool {
+	return len(got) == fullLen && got[32] == got[31] &&
+		hmac.Equal(got[33:33+sha256.Size], fullTag(knock, got[:32]))
+}
+
+// firstBytes keeps the first fullLen bytes read from a connection.
+type firstBytes struct {
+	net.Conn
+	buf []byte
+}
+
+func (c *firstBytes) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if room := fullLen - len(c.buf); room > 0 && n > 0 {
+		c.buf = append(c.buf, p[:min(n, room)]...)
+	}
+	return n, err
+}
+
 // Dialer is the client side for Kind reverse and Kind dns.
 type Dialer struct {
 	Opts  transport.Options
@@ -136,9 +187,10 @@ func (d Dialer) Dial(ctx context.Context, ep transport.Endpoint, tok transport.T
 		return nil, err
 	}
 	var raw net.Conn
+	var knock []byte
 	switch ep.Kind {
 	case KindReverse:
-		knock, err := base64.StdEncoding.DecodeString(ep.Params[ParamKnock])
+		knock, err = base64.StdEncoding.DecodeString(ep.Params[ParamKnock])
 		if err != nil || len(knock) == 0 {
 			return nil, errors.New("reverse: bad knock key")
 		}
@@ -166,9 +218,18 @@ func (d Dialer) Dial(ctx context.Context, ep transport.Endpoint, tok transport.T
 	default:
 		return nil, errors.New("reverse: unsupported endpoint kind")
 	}
-	fc, err := handshake.Initiate(raw, id, d.frameOpts())
+	var seen *firstBytes
+	hc := raw
+	if knock != nil {
+		seen = &firstBytes{Conn: raw}
+		hc = seen
+	}
+	fc, err := handshake.Initiate(hc, id, d.frameOpts())
 	if err != nil {
 		_ = raw.Close()
+		if seen != nil && isFull(seen.buf, knock) {
+			return nil, transport.ErrFull
+		}
 		return nil, err
 	}
 	x, err := muxstream.Client(fc)
