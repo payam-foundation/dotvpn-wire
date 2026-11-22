@@ -28,6 +28,24 @@ const (
 	ReasonDrain   = "drain"
 )
 
+// NodeState is an operator's order for one node, carried in the heartbeat
+// reply. Core stores it and the node agent applies it with Gate.Hold.
+type NodeState string
+
+const (
+	NodeActive   NodeState = "active"   // normal service
+	NodeCordoned NodeState = "cordoned" // out of the list, no new members, live streams continue
+	NodeDraining NodeState = "draining" // as cordoned, and live streams end at the deadline
+)
+
+// Valid reports whether s is a known state; the empty state counts as active.
+func (s NodeState) Valid() bool {
+	return s == "" || s == NodeActive || s == NodeCordoned || s == NodeDraining
+}
+
+// Serving reports whether the node belongs in the signed list.
+func (s NodeState) Serving() bool { return s == "" || s == NodeActive }
+
 // Default auto thresholds, used when a Policy field is zero.
 const (
 	DefaultCloseAt = 0.85
@@ -82,6 +100,7 @@ type Gate struct {
 	autoShut  string // reason while the auto layer holds the gate closed
 	closedAt  time.Time
 	draining  bool
+	hold      string
 	closeAt   float64
 	openAt    float64
 	dwell     time.Duration
@@ -157,6 +176,14 @@ func (g *Gate) SetDrain(on bool) {
 	g.mu.Unlock()
 }
 
+// Hold closes the gate to new members with reason until Hold("") releases it.
+// Node agents use it to apply an operator's cordon or drain order.
+func (g *Gate) Hold(reason string) {
+	g.mu.Lock()
+	g.hold = reason
+	g.mu.Unlock()
+}
+
 // Snapshot returns the current state.
 func (g *Gate) Snapshot() State {
 	g.mu.Lock()
@@ -209,6 +236,9 @@ func (g *Gate) autoLoadLocked() (string, float64) {
 
 // closedLocked returns why a new member would be refused, or "" when open.
 func (g *Gate) closedLocked() string {
+	if g.hold != "" {
+		return g.hold
+	}
 	if g.draining {
 		return ReasonDrain
 	}

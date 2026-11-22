@@ -148,3 +148,36 @@ func TestConcurrent(t *testing.T) {
 		t.Fatalf("leak: %+v", st)
 	}
 }
+
+func TestHoldAndNodeState(t *testing.T) {
+	g := New(Policy{})
+	rel, err := g.Admit("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Hold("cordoned")
+	if _, err := g.Admit("b"); err != ErrFull {
+		t.Fatalf("new member admitted under hold: %v", err)
+	}
+	if rel2, err := g.Admit("a"); err != nil {
+		t.Fatalf("existing member refused: %v", err)
+	} else {
+		rel2()
+	}
+	if s := g.Snapshot(); s.Open || s.Reason != "cordoned" {
+		t.Fatalf("snapshot %+v", s)
+	}
+	g.Hold("")
+	if _, err := g.Admit("b"); err != nil {
+		t.Fatal(err)
+	}
+	rel()
+	for s, want := range map[NodeState]bool{"": true, NodeActive: true, NodeCordoned: false, NodeDraining: false, "x": false} {
+		if s.Serving() != want {
+			t.Errorf("%q serving=%v", s, !want)
+		}
+	}
+	if NodeState("x").Valid() || !NodeDraining.Valid() {
+		t.Error("Valid wrong")
+	}
+}
