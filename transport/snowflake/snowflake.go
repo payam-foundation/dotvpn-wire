@@ -91,7 +91,9 @@ func (d Dialer) Dial(ctx context.Context, ep transport.Endpoint, tok transport.T
 		_ = c.Close()
 		return nil, err
 	}
-	return muxstream.NewSession(tok, x), nil
+	s := muxstream.NewSession(tok, x)
+	s.Shape = d.Opts.Shape && ep.Shape()
+	return s, nil
 }
 
 // Serve runs the snowflake server on listen until ctx ends, handing every

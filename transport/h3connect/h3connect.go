@@ -67,7 +67,7 @@ func (d Dialer) Dial(ctx context.Context, ep transport.Endpoint, tok transport.T
 		return nil, err
 	}
 	h3 := &http3.Transport{}
-	s := &session{cc: h3.NewClientConn(qc), qc: qc, qt: qt, tok: tok}
+	s := &session{cc: h3.NewClientConn(qc), qc: qc, qt: qt, tok: tok, shape: d.Opts.Shape && ep.Shape()}
 	s.alive.Store(true)
 	return s, nil
 }
@@ -77,13 +77,14 @@ type session struct {
 	qc    *quic.Conn
 	qt    *quic.Transport
 	tok   transport.TokenSource
+	shape bool
 	alive atomic.Bool
 }
 
 func (s *session) RoundTrip(r *http.Request) (*http.Response, error) { return s.cc.RoundTrip(r) }
 
 func (s *session) OpenStream(ctx context.Context, authority string) (net.Conn, error) {
-	c, err := transport.OpenConnect(ctx, s, authority, s.tok(), &carrier{s.qc})
+	c, err := transport.OpenConnect(ctx, s, authority, s.tok(), &carrier{s.qc}, s.shape)
 	if err != nil && s.qc.Context().Err() != nil {
 		s.alive.Store(false)
 	}
@@ -93,7 +94,7 @@ func (s *session) OpenStream(ctx context.Context, authority string) (net.Conn, e
 // OpenUDP opens a UDP flow to authority; see transport.UDPSession. The flow is
 // a framed CONNECT stream, not a QUIC datagram, so it behaves the same on every carrier.
 func (s *session) OpenUDP(ctx context.Context, authority string) (net.Conn, error) {
-	c, err := transport.OpenConnectUDP(ctx, s, authority, s.tok(), &carrier{s.qc})
+	c, err := transport.OpenConnectUDP(ctx, s, authority, s.tok(), &carrier{s.qc}, s.shape)
 	if err != nil && s.qc.Context().Err() != nil {
 		s.alive.Store(false)
 	}

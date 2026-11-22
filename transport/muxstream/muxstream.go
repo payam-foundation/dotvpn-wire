@@ -24,6 +24,7 @@ import (
 	"github.com/xtaci/smux"
 
 	"github.com/payam-foundation/dotvpn-wire/auth"
+	"github.com/payam-foundation/dotvpn-wire/shape"
 	"github.com/payam-foundation/dotvpn-wire/transport"
 	"github.com/payam-foundation/dotvpn-wire/transport/udpframe"
 )
@@ -46,6 +47,10 @@ func Client(conn net.Conn) (*smux.Session, error) { return smux.Client(conn, con
 // Session is a transport.Session over one or more smux sessions; streams are
 // spread round-robin over the live ones.
 type Session struct {
+	// Shape asks the node for padded streams (package shape). Set it only for
+	// endpoints that advertise transport.ParamShape, before the first stream.
+	Shape bool
+
 	tok  transport.TokenSource
 	next atomic.Uint32
 
@@ -110,6 +115,9 @@ func (s *Session) open(ctx context.Context, authority string) (net.Conn, error) 
 	// ctx bounds the open only: abort the handshake by closing the stream.
 	stop := context.AfterFunc(ctx, func() { _ = st.Close() })
 	defer stop()
+	if s.Shape {
+		authority = transport.ShapePrefix + authority
+	}
 	if err := writeFrames(st, s.tok(), authority); err != nil {
 		_ = st.Close()
 		return nil, err
@@ -129,6 +137,9 @@ func (s *Session) open(ctx context.Context, authority string) (net.Conn, error) 
 	if !stop() {
 		_ = st.Close()
 		return nil, ctx.Err()
+	}
+	if s.Shape {
+		return shape.Wrap(st, shape.Default), nil
 	}
 	return st, nil
 }
@@ -217,6 +228,12 @@ func serveStream(b transport.Backend, st *smux.Stream) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Shaping is read only after auth, so a probe never learns it exists.
+	authority, shaped := strings.CutPrefix(authority, transport.ShapePrefix)
+	var rw io.ReadWriteCloser = st
+	if shaped {
+		rw = shape.WrapStream(st, shape.Default)
+	}
 	if rest, udp := strings.CutPrefix(authority, transport.UDPPrefix); udp {
 		ub, ok := b.(transport.UDPBackend)
 		if !ok {
@@ -229,7 +246,7 @@ func serveStream(b transport.Backend, st *smux.Stream) {
 			return
 		}
 		reply(http.StatusOK)
-		udpframe.Relay(st, up)
+		udpframe.Relay(rw, up)
 		return
 	}
 	up, err := b.Dial(ctx, user, authority)
@@ -238,5 +255,5 @@ func serveStream(b transport.Backend, st *smux.Stream) {
 		return
 	}
 	reply(http.StatusOK)
-	transport.Splice(st, up)
+	transport.Splice(rw, up)
 }

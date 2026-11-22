@@ -16,7 +16,12 @@ var buckets = [...]int{128, 512, 1400, 4096, 8192, 16384}
 // a passive observer sees a size histogram of six values rather than the real
 // packet length distribution. Padding is invisible to the receiver, so a
 // shaped end interoperates with an unshaped one.
-func Quantize(n int) int {
+func Quantize(n int) int { return QuantizeWith(overhead, n) }
+
+// QuantizeWith is Quantize for a record with its own fixed overhead (header
+// and any tag) of the given size, so other record layers (package shape) share
+// the same buckets and a single size histogram.
+func QuantizeWith(overhead, n int) int {
 	size := overhead + n
 	i := sort.SearchInts(buckets[:], size)
 	if i == len(buckets) {
