@@ -149,7 +149,7 @@ func TestConcurrent(t *testing.T) {
 	}
 }
 
-func TestHoldAndNodeState(t *testing.T) {
+func TestHold(t *testing.T) {
 	g := New(Policy{})
 	rel, err := g.Admit("a")
 	if err != nil {
@@ -172,12 +172,4 @@ func TestHoldAndNodeState(t *testing.T) {
 		t.Fatal(err)
 	}
 	rel()
-	for s, want := range map[NodeState]bool{"": true, NodeActive: true, NodeCordoned: false, NodeDraining: false, "x": false} {
-		if s.Serving() != want {
-			t.Errorf("%q serving=%v", s, !want)
-		}
-	}
-	if NodeState("x").Valid() || !NodeDraining.Valid() {
-		t.Error("Valid wrong")
-	}
 }

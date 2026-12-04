@@ -5,7 +5,6 @@ package probe
 import (
 	"bufio"
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"testing"
@@ -64,38 +63,5 @@ func TestVerifyDataPlane(t *testing.T) {
 		if _, err := VerifyDataPlane(context.Background(), tc.s, DefaultTarget); (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v, want ok=%v", tc.name, err, tc.ok)
 		}
-	}
-}
-
-type dialerFunc func() (transport.Session, error)
-
-func (f dialerFunc) Dial(context.Context, transport.Endpoint, transport.TokenSource) (transport.Session, error) {
-	return f()
-}
-
-func TestRun(t *testing.T) {
-	ep := transport.Endpoint{Kind: transport.KindH2, Addr: "a:443"}
-	tok := func() string { return "t" }
-
-	r := Run(context.Background(), dialerFunc(func() (transport.Session, error) { return replying("204 No Content"), nil }), ep, tok, DefaultTarget)
-	if !r.OK() || r.Stream <= 0 || r.Total < r.Handshake {
-		t.Fatalf("good endpoint: %+v", r)
-	}
-
-	// Without a target only the handshake is measured.
-	r = Run(context.Background(), dialerFunc(func() (transport.Session, error) { return failing(transport.ErrFull), nil }), ep, tok, "")
-	if !r.OK() || r.Stream != 0 {
-		t.Fatalf("no target: %+v", r)
-	}
-
-	boom := errors.New("refused")
-	r = Run(context.Background(), dialerFunc(func() (transport.Session, error) { return nil, boom }), ep, tok, DefaultTarget)
-	if !errors.Is(r.Err, boom) || r.Handshake != 0 {
-		t.Fatalf("dial failure: %+v", r)
-	}
-
-	r = Run(context.Background(), dialerFunc(func() (transport.Session, error) { return failing(transport.ErrFull), nil }), ep, tok, DefaultTarget)
-	if !errors.Is(r.Err, transport.ErrFull) || r.Handshake == 0 {
-		t.Fatalf("full node: %+v", r)
 	}
 }

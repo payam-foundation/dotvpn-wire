@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only OR PolyForm-Noncommercial-1.0.0
 
-// Package probe checks that one endpoint carries traffic end to end. The
-// client uses it to rank carriers and core uses it to test nodes on demand, so
-// both agree on what "up" means.
+// Package probe checks that an established session carries traffic end to end,
+// so the client ranks carriers by what actually works.
 package probe
 
 import (
@@ -19,41 +18,6 @@ import (
 
 // DefaultTarget answers GET /generate_204 on almost every network.
 const DefaultTarget = "connectivitycheck.gstatic.com:80"
-
-// SubjectPrefix starts the token subject of a control-plane probe ("probe:" +
-// node id). Nodes leave such subjects out of usage reports, so probes never
-// count against an account.
-const SubjectPrefix = "probe:"
-
-// Result is what one probe measured. Err is set when the endpoint did not pass.
-type Result struct {
-	Handshake time.Duration // dial to established session
-	Stream    time.Duration // data-plane request to response (0 without a target)
-	Total     time.Duration
-	Err       error
-}
-
-// OK reports whether the endpoint passed.
-func (r Result) OK() bool { return r.Err == nil }
-
-// Run dials ep, verifies the data plane against target (skipped when empty) and
-// closes the session again. The caller bounds the whole probe with ctx.
-func Run(ctx context.Context, d transport.Dialer, ep transport.Endpoint, tok transport.TokenSource, target string) Result {
-	t0 := time.Now()
-	s, err := d.Dial(ctx, ep, tok)
-	if err != nil {
-		return Result{Total: time.Since(t0), Err: err}
-	}
-	defer func() { _ = s.Close() }()
-	r := Result{Handshake: time.Since(t0)}
-	if target != "" {
-		if r.Stream, r.Err = VerifyDataPlane(ctx, s, target); r.Err != nil {
-			r.Stream = 0
-		}
-	}
-	r.Total = time.Since(t0)
-	return r
-}
 
 // VerifyDataPlane proves the tunnel carries traffic end to end: one stream to
 // target, GET /generate_204, expect 204. A TLS handshake alone does not (a
