@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.0](https://github.com/payam-foundation/dotvpn-wire/compare/v0.6.0...v0.7.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **gate,probe:** removed gate.NodeState, probe.Run, probe.Result and probe.SubjectPrefix. Also adds shared carrier dialers, shaped streams, capacity gate and signed client version policy.
+
+### Code Refactoring
+
+* **gate,probe:** drop control-plane-only API ([5bdc47b](https://github.com/payam-foundation/dotvpn-wire/commit/5bdc47bf4c74f3fe8b7b04d261de92c18b62ad23))
+
 ## [0.6.0](https://github.com/payam-foundation/dotvpn-wire/compare/v0.5.0...v0.6.0) (2026-11-14)
 
 
