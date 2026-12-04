@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -120,6 +121,36 @@ const ParamUDP = "udp"
 // UDP reports whether the node behind e advertises UDP flows.
 func (e Endpoint) UDP() bool { return e.Params[ParamUDP] == "1" }
 
+// ParamShape in Endpoint.Params is "1" when the node accepts padded streams
+// (package shape). The client asks for one only then, and only after auth.
+const ParamShape = "shape"
+
+// Shape reports whether the node behind e advertises padded streams.
+func (e Endpoint) Shape() bool { return e.Params[ParamShape] == "1" }
+
+// HeaderShape marks a CONNECT request on h2 and h3 as wanting a padded stream;
+// the node echoes it on the 200 reply when it agrees. Read only after auth.
+const HeaderShape = "Dotvpn-Shape"
+
+// ShapePrefix goes before the authority in a muxstream auth frame
+// ("shape://host:port"). A node without shaping fails to parse it as host:port
+// and refuses the stream, so the extension fails closed.
+const ShapePrefix = "shape://"
+
+// ParamWeight in Endpoint.Params is the control-assigned share of fresh load
+// the endpoint should take, 5..100 percent. Absent means unknown (full weight).
+const ParamWeight = "w"
+
+// Weight is the endpoint's load weight as a 0..1 fraction; endpoints without
+// a weight rank as 1.
+func (e Endpoint) Weight() float64 {
+	n, err := strconv.Atoi(e.Params[ParamWeight])
+	if err != nil || n <= 0 {
+		return 1
+	}
+	return float64(min(n, 100)) / 100
+}
+
 // HeaderNet marks a CONNECT request as a UDP flow on h2 and h3. It is read
 // only after the bearer token authenticates, so unauthenticated probes never
 // see anything but the decoy.
@@ -160,9 +191,27 @@ type Options struct {
 	// proxy ("socks5://user:pass@host:port", "http://host:port"). UDP carriers
 	// (h3, DNS, Snowflake) cannot use it; the client drops them when it is set.
 	Upstream string
-	// Fragment splits the TLS ClientHello into small TCP writes to defeat
-	// naive SNI matching.
-	Fragment bool
+	Evasion
+}
+
+// FragmentMode is how the TLS ClientHello is split across TCP writes.
+type FragmentMode string
+
+const (
+	FragmentOff   FragmentMode = ""      // one write
+	FragmentSNI   FragmentMode = "sni"   // cut through the middle of the server name
+	FragmentFixed FragmentMode = "fixed" // 24-byte pieces
+)
+
+// Valid reports whether m is a known mode.
+func (m FragmentMode) Valid() bool { return m == FragmentOff || m == FragmentSNI || m == FragmentFixed }
+
+// Evasion is the pair of traffic-hiding knobs every settings surface maps to.
+// Fragment works before the handshake (TCP carriers only); Shape pads records
+// after it, on carriers whose endpoint advertises ParamShape.
+type Evasion struct {
+	Fragment FragmentMode
+	Shape    bool
 }
 
 // Timeout is the dial timeout, 15s when unset.
@@ -178,7 +227,10 @@ var (
 	ErrUnauthorized = errors.New("transport: proxy authentication required")
 	ErrForbidden    = errors.New("transport: destination not allowed")
 	ErrBusy         = errors.New("transport: too many streams")
-	ErrBadGateway   = errors.New("transport: upstream unreachable")
+	// ErrFull means the node or relay admits no new members right now (HTTP 503).
+	// Unlike ErrBusy, which is one user over its own cap, another server may work.
+	ErrFull       = errors.New("transport: server full")
+	ErrBadGateway = errors.New("transport: upstream unreachable")
 )
 
 // StatusError is a non-success reply from the node.
@@ -214,6 +266,8 @@ func ErrorFromStatusBody(code int, body string) error {
 		return ErrForbidden
 	case http.StatusTooManyRequests:
 		return ErrBusy
+	case http.StatusServiceUnavailable:
+		return ErrFull
 	case http.StatusBadGateway:
 		return ErrBadGateway
 	}
@@ -231,6 +285,8 @@ func StatusFromError(err error) int {
 		return http.StatusForbidden
 	case errors.Is(err, ErrBusy):
 		return http.StatusTooManyRequests
+	case errors.Is(err, ErrFull):
+		return http.StatusServiceUnavailable
 	}
 	return http.StatusBadGateway
 }
@@ -372,8 +428,8 @@ func tlsHandshake(ctx context.Context, raw net.Conn, ep Endpoint, o Options, ech
 		cfg.VerifyConnection = func(cs utls.ConnectionState) error { return pinCheck(ep.Pin, cs.PeerCertificates) }
 	}
 	var wire net.Conn = raw
-	if o.Fragment {
-		wire = &fragmentConn{Conn: raw}
+	if o.Fragment != FragmentOff {
+		wire = &fragmentConn{Conn: raw, mode: o.Fragment}
 	}
 	c := utls.UClient(wire, cfg, utls.HelloCustom)
 	if err := c.ApplyPreset(&spec); err != nil {
@@ -384,7 +440,7 @@ func tlsHandshake(ctx context.Context, raw net.Conn, ep Endpoint, o Options, ech
 		_ = raw.Close()
 		return nil, "", err
 	}
-	if o.Fragment {
+	if o.Fragment != FragmentOff {
 		wire.(*fragmentConn).done = true
 	}
 	return c, c.ConnectionState().NegotiatedProtocol, nil
@@ -425,6 +481,7 @@ func pinCheck(pin string, certs []*x509.Certificate) error {
 // fragmentConn writes the first TLS flight (the ClientHello) in small pieces.
 type fragmentConn struct {
 	net.Conn
+	mode FragmentMode
 	done bool
 	sent bool
 }
@@ -434,25 +491,81 @@ func (f *fragmentConn) Write(p []byte) (int, error) {
 		return f.Conn.Write(p)
 	}
 	f.sent = true
-	const chunk = 24
-	total := 0
-	for len(p) > 0 {
-		n := min(chunk, len(p))
-		w, err := f.Conn.Write(p[:n])
+	var cuts []int
+	if f.mode == FragmentSNI {
+		if off, n := sniSpan(p); n > 0 {
+			cuts = []int{off + n/2}
+		}
+	}
+	if cuts == nil {
+		for i := fixedChunk; i < len(p); i += fixedChunk {
+			cuts = append(cuts, i)
+		}
+	}
+	total, start := 0, 0
+	for _, end := range append(cuts, len(p)) {
+		w, err := f.Conn.Write(p[start:end])
 		total += w
 		if err != nil {
 			return total, err
 		}
-		p = p[n:]
-		if len(p) > 0 {
+		if end < len(p) {
 			time.Sleep(2 * time.Millisecond)
 		}
+		start = end
 	}
 	return total, nil
 }
 
-// Splice copies both directions until either ends, then closes both. It
-// returns bytes sent a->b and b->a. Half-close is propagated when supported.
+const fixedChunk = 24
+
+// sniSpan returns the offset and length of the host name in the server_name
+// extension of a ClientHello record, or 0, 0 when p is not one.
+func sniSpan(p []byte) (off, n int) {
+	// record header, handshake header, version, random
+	i := 5 + 4 + 2 + 32
+	if len(p) < i+1 || p[0] != 0x16 || p[5] != 0x01 {
+		return 0, 0
+	}
+	skip := func(width int) bool { // length-prefixed field
+		if len(p) < i+width {
+			return false
+		}
+		l := 0
+		for _, b := range p[i : i+width] {
+			l = l<<8 | int(b)
+		}
+		i += width + l
+		return i <= len(p)
+	}
+	if !skip(1) || !skip(2) || !skip(1) || len(p) < i+2 {
+		return 0, 0
+	}
+	end := i + 2 + int(p[i])<<8 + int(p[i+1])
+	i += 2
+	for i+4 <= end && end <= len(p) {
+		typ, l := int(p[i])<<8|int(p[i+1]), int(p[i+2])<<8|int(p[i+3])
+		i += 4
+		if typ == 0 { // server_name: list len(2) type(1) name len(2) name
+			if l < 5 || i+5 > len(p) {
+				return 0, 0
+			}
+			n = int(p[i+3])<<8 | int(p[i+4])
+			if i+5+n > len(p) {
+				return 0, 0
+			}
+			return i + 5, n
+		}
+		i += l
+	}
+	return 0, 0
+}
+
+// Splice copies both directions until both have ended, then closes both. An
+// end in one direction is propagated as a half-close when supported, so the
+// other direction keeps running. It returns bytes sent a->b and b->a.
+//
+// ponytail: no idle timeout; callers that need one set deadlines on a and b.
 func Splice(a, b io.ReadWriteCloser) (ab, ba int64) {
 	done := make(chan struct{}, 2)
 	go func() {

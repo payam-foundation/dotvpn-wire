@@ -68,3 +68,19 @@ func TestFrameOptsShapesByDefault(t *testing.T) {
 		t.Fatal("NoShaping must keep the default padding")
 	}
 }
+
+// The relay's full reply verifies only under the knock key it was written
+// for, so a prober without the key cannot tell it from a session start.
+func TestFullFrameVerifiesOnlyWithKnock(t *testing.T) {
+	knock, other := []byte("knock-key-aaaaaaaaaaaaaaaaaaaaaaa"), []byte("knock-key-bbbbbbbbbbbbbbbbbbbbbbb")
+	var buf bytes.Buffer
+	if err := WriteFull(&buf, knock); err != nil {
+		t.Fatal(err)
+	}
+	if !isFull(buf.Bytes(), knock) {
+		t.Fatal("full frame not recognised with its knock")
+	}
+	if isFull(buf.Bytes(), other) {
+		t.Fatal("full frame recognised under a different knock")
+	}
+}

@@ -47,7 +47,7 @@ func (d Dialer) Dial(ctx context.Context, ep transport.Endpoint, tok transport.T
 		_ = conn.Close()
 		return nil, err
 	}
-	s := &session{cc: cc, conn: conn, tok: tok}
+	s := &session{cc: cc, conn: conn, tok: tok, shape: d.Opts.Shape && ep.Shape()}
 	s.alive.Store(true)
 	return s, nil
 }
@@ -56,6 +56,7 @@ type session struct {
 	cc    *http2.ClientConn
 	conn  net.Conn
 	tok   transport.TokenSource
+	shape bool
 	alive atomic.Bool
 }
 
@@ -63,7 +64,7 @@ type session struct {
 func (s *session) RoundTrip(r *http.Request) (*http.Response, error) { return s.cc.RoundTrip(r) }
 
 func (s *session) OpenStream(ctx context.Context, authority string) (net.Conn, error) {
-	c, err := transport.OpenConnect(ctx, s, authority, s.tok(), s.conn)
+	c, err := transport.OpenConnect(ctx, s, authority, s.tok(), s.conn, s.shape)
 	if err != nil && s.cc.State().Closed {
 		s.alive.Store(false)
 	}
@@ -72,7 +73,7 @@ func (s *session) OpenStream(ctx context.Context, authority string) (net.Conn, e
 
 // OpenUDP opens a UDP flow to authority; see transport.UDPSession.
 func (s *session) OpenUDP(ctx context.Context, authority string) (net.Conn, error) {
-	c, err := transport.OpenConnectUDP(ctx, s, authority, s.tok(), s.conn)
+	c, err := transport.OpenConnectUDP(ctx, s, authority, s.tok(), s.conn, s.shape)
 	if err != nil && s.cc.State().Closed {
 		s.alive.Store(false)
 	}

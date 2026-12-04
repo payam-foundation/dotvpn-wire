@@ -25,7 +25,7 @@ func (n *Net) Dialer() transport.Dialer { return dialer{n} }
 
 type dialer struct{ n *Net }
 
-func (d dialer) Dial(ctx context.Context, _ transport.Endpoint, tok transport.TokenSource) (transport.Session, error) {
+func (d dialer) Dial(ctx context.Context, ep transport.Endpoint, tok transport.TokenSource) (transport.Session, error) {
 	a, b := net.Pipe()
 	select {
 	case d.n.ch <- b:
@@ -36,7 +36,9 @@ func (d dialer) Dial(ctx context.Context, _ transport.Endpoint, tok transport.To
 	if err != nil {
 		return nil, err
 	}
-	return muxstream.NewSession(tok, x), nil
+	sess := muxstream.NewSession(tok, x)
+	sess.Shape = ep.Shape()
+	return sess, nil
 }
 
 // Listener implements transport.Listener.

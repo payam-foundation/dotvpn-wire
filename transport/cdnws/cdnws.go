@@ -40,6 +40,7 @@ func (d Dialer) Dial(ctx context.Context, ep transport.Endpoint, tok transport.T
 		return nil, err
 	}
 	s := muxstream.NewSession(tok, first)
+	s.Shape = d.Opts.Shape && ep.Shape()
 	// Extra sockets spread load over more CDN connections; they are best
 	// effort and join the pool when ready.
 	for i := 1; i < n; i++ {

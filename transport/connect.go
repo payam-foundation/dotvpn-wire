@@ -4,6 +4,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -12,8 +13,12 @@ import (
 	"time"
 
 	"github.com/payam-foundation/dotvpn-wire/auth"
+	"github.com/payam-foundation/dotvpn-wire/shape"
 	"github.com/payam-foundation/dotvpn-wire/transport/udpframe"
 )
+
+// RetryAfterFull is the Retry-After value (seconds) sent with a 503 ErrFull reply.
+const RetryAfterFull = "60"
 
 // ConnectHandler serves the Firefox-style data plane: an HTTP CONNECT request
 // carrying "Proxy-Authorization: Bearer <jwt>". It is identical on HTTP/2 and
@@ -39,6 +44,7 @@ func ConnectHandler(b Backend, decoy http.Handler) http.Handler {
 		if authority == "" {
 			authority = r.URL.Host
 		}
+		shaped := r.Header.Get(HeaderShape) == "1"
 		udp := false
 		switch r.Header.Get(HeaderNet) {
 		case "":
@@ -60,17 +66,27 @@ func ConnectHandler(b Backend, decoy http.Handler) http.Handler {
 			up, err = b.Dial(r.Context(), user, authority)
 		}
 		if err != nil {
+			if errors.Is(err, ErrFull) {
+				w.Header().Set("Retry-After", RetryAfterFull)
+			}
 			w.WriteHeader(StatusFromError(err))
 			return
+		}
+		if shaped {
+			w.Header().Set(HeaderShape, "1")
 		}
 		w.WriteHeader(http.StatusOK)
 		rc := http.NewResponseController(w)
 		_ = rc.Flush()
+		var st io.ReadWriteCloser = &serverStream{r: r.Body, w: w, rc: rc}
+		if shaped {
+			st = shape.WrapStream(st, shape.Default)
+		}
 		if udp {
-			udpframe.Relay(&serverStream{r: r.Body, w: w, rc: rc}, up)
+			udpframe.Relay(st, up)
 			return
 		}
-		Splice(&serverStream{r: r.Body, w: w, rc: rc}, up)
+		Splice(st, up)
 	})
 }
 
@@ -146,21 +162,24 @@ func (c *ClientStream) SetWriteDeadline(time.Time) error { return nil }
 
 // OpenConnect performs the CONNECT round trip over any http.RoundTripper that
 // speaks HTTP/2 or HTTP/3, and returns the stream on a 200 reply.
-func OpenConnect(ctx context.Context, rt http.RoundTripper, authority, token string, carrier net.Conn) (net.Conn, error) {
-	return openConnect(ctx, rt, authority, token, carrier, false)
+//
+// shaped asks the node for a padded stream (package shape); the stream is
+// padded only if the node echoes HeaderShape.
+func OpenConnect(ctx context.Context, rt http.RoundTripper, authority, token string, carrier net.Conn, shaped bool) (net.Conn, error) {
+	return openConnect(ctx, rt, authority, token, carrier, false, shaped)
 }
 
 // OpenConnectUDP is OpenConnect for a UDP flow (Dotvpn-Net: udp); the result
 // preserves datagram boundaries. Only call it for endpoints that advertise UDP.
-func OpenConnectUDP(ctx context.Context, rt http.RoundTripper, authority, token string, carrier net.Conn) (net.Conn, error) {
-	c, err := openConnect(ctx, rt, authority, token, carrier, true)
+func OpenConnectUDP(ctx context.Context, rt http.RoundTripper, authority, token string, carrier net.Conn, shaped bool) (net.Conn, error) {
+	c, err := openConnect(ctx, rt, authority, token, carrier, true, shaped)
 	if err != nil {
 		return nil, err
 	}
 	return udpframe.NewConn(c), nil
 }
 
-func openConnect(ctx context.Context, rt http.RoundTripper, authority, token string, carrier net.Conn, udp bool) (net.Conn, error) {
+func openConnect(ctx context.Context, rt http.RoundTripper, authority, token string, carrier net.Conn, udp, shaped bool) (net.Conn, error) {
 	pr, pw := io.Pipe()
 	req, err := http.NewRequestWithContext(ctx, http.MethodConnect, "https://"+authority, pr)
 	if err != nil {
@@ -171,6 +190,9 @@ func openConnect(ctx context.Context, rt http.RoundTripper, authority, token str
 	req.Header.Set("Proxy-Authorization", "Bearer "+token)
 	if udp {
 		req.Header.Set(HeaderNet, NetUDP)
+	}
+	if shaped {
+		req.Header.Set(HeaderShape, "1")
 	}
 
 	// ctx bounds the open only. The request context also governs the stream's
@@ -209,6 +231,9 @@ func openConnect(ctx context.Context, rt http.RoundTripper, authority, token str
 			return nil, err
 		}
 		cs := NewClientStream(&cancelBody{ReadCloser: res.resp.Body, cancel: cancel}, pw, carrier)
+		if shaped && res.resp.Header.Get(HeaderShape) == "1" {
+			return shape.Wrap(cs, shape.Default), nil
+		}
 		return cs, nil
 	}
 }

@@ -43,6 +43,9 @@ type List struct {
 	Generation int64                `json:"generation,omitempty"`
 	Policy     ServerListPolicy     `json:"policy,omitempty"`
 	Endpoints  []transport.Endpoint `json:"endpoints"`
+	// Client is the version policy. It is signed with the list, so every
+	// channel (cache, mirror, bootstrap, relay) carries it unforged.
+	Client *ClientPolicy `json:"client,omitempty"`
 }
 
 // Signed is a List with a detached signature, safe to relay or cache.
@@ -110,6 +113,9 @@ type TokenResponse struct {
 	FleetKey   string   `json:"fleet_key,omitempty"` // raw URL-safe key material
 	FleetKeyID string   `json:"fleet_key_id,omitempty"`
 	FleetURLs  []string `json:"fleet_urls,omitempty"` // S3/GH object URLs
+	// Client mirrors the policy inside Servers for callers that do not open
+	// the list. Trust only List.Client.
+	Client *ClientPolicy `json:"client,omitempty"`
 }
 
 // Result is what a Refresh yields.
@@ -128,6 +134,8 @@ type Result struct {
 	FleetKeyID string
 	FleetURLs  []string
 	Generation int64
+	// Policy is the verified client version policy, nil when the list has none.
+	Policy *ClientPolicy
 }
 
 // Client talks to the control plane over an ordered list of channels.
@@ -299,6 +307,7 @@ func (c *Client) enrichFleet(ctx context.Context, res Result) Result {
 		res.Signed = inner
 		res.Source = "fleet"
 		res.Generation = list.Generation
+		res.Policy = list.Client
 		res.FleetKey = key
 		res.FleetKeyID = kid
 		res.FleetURLs = append([]string(nil), urls...)
@@ -348,7 +357,7 @@ func (c *Client) bootstrapSources(ctx context.Context) (Result, []error, bool) {
 	if c.Bootstrap != "" {
 		if s, err := Decode(c.Bootstrap); err == nil {
 			if l, err := Open(c.Verifier, s, 0); err == nil {
-				return Result{Endpoints: l.Endpoints, Source: "bootstrap", Signed: s, Generation: l.Generation}, errs, true
+				return Result{Endpoints: l.Endpoints, Source: "bootstrap", Signed: s, Generation: l.Generation, Policy: l.Client}, errs, true
 			}
 		}
 	}
@@ -423,6 +432,7 @@ func (c *Client) viaChannel(ctx context.Context, ch ControlChannel) (Result, err
 		FleetKeyID: tr.FleetKeyID,
 		FleetURLs:  append([]string(nil), tr.FleetURLs...),
 		Generation: l.Generation,
+		Policy:     l.Client,
 	}, nil
 }
 
@@ -438,7 +448,7 @@ func (c *Client) offlineList(ctx context.Context) (Result, []error, bool) {
 		if b, err := os.ReadFile(c.CachePath); err == nil {
 			if s, err := Decode(string(b)); err == nil {
 				if l, err := Open(c.Verifier, s, c.maxAge()); err == nil {
-					return Result{Endpoints: l.Endpoints, Source: "cache", Signed: s}, nil, true
+					return Result{Endpoints: l.Endpoints, Source: "cache", Signed: s, Policy: l.Client}, nil, true
 				}
 			}
 		}
@@ -457,7 +467,7 @@ func (c *Client) offlineList(ctx context.Context) (Result, []error, bool) {
 	if c.Bootstrap != "" {
 		if s, err := Decode(c.Bootstrap); err == nil {
 			if l, err := Open(c.Verifier, s, 0); err == nil {
-				return Result{Endpoints: l.Endpoints, Source: "bootstrap", Signed: s}, errs, true
+				return Result{Endpoints: l.Endpoints, Source: "bootstrap", Signed: s, Policy: l.Client}, errs, true
 			}
 		}
 	}
@@ -489,7 +499,7 @@ func (c *Client) viaMirror(ctx context.Context, mirror string) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("server list: %w", err)
 	}
-	return Result{Endpoints: l.Endpoints, Source: "mirror", Signed: s}, nil
+	return Result{Endpoints: l.Endpoints, Source: "mirror", Signed: s, Policy: l.Client}, nil
 }
 
 func decodeMirror(text string) (Signed, error) {
