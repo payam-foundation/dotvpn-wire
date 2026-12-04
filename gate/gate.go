@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR PolyForm-Noncommercial-1.0.0
+
 // Package gate decides whether a node or relay accepts a new member. Callers
 // run it only after authentication, so a refusal never reveals the service to
 // an unauthenticated prober (ADR-015).
