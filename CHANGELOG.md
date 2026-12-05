@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/payam-foundation/dotvpn-wire/compare/v0.7.0...v0.8.0) (2026-12-05)
+
+
+### Features
+
+* **transport:** SpliceIdle, Splice with an opt-in idle timeout ([#43](https://github.com/payam-foundation/dotvpn-wire/issues/43)) ([8c7d3c4](https://github.com/payam-foundation/dotvpn-wire/commit/8c7d3c441b33640eac3ec0a2ebcdf522b32e126a))
+
 ## [0.7.0](https://github.com/payam-foundation/dotvpn-wire/compare/v0.6.0...v0.7.0) (2026-12-04)
 
 
