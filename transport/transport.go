@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -565,8 +566,30 @@ func sniSpan(p []byte) (off, n int) {
 // end in one direction is propagated as a half-close when supported, so the
 // other direction keeps running. It returns bytes sent a->b and b->a.
 //
-// ponytail: no idle timeout; callers that need one set deadlines on a and b.
+// ponytail: no idle timeout; use SpliceIdle, or set deadlines on a and b.
 func Splice(a, b io.ReadWriteCloser) (ab, ba int64) {
+	return SpliceIdle(a, b, SpliceOpts{})
+}
+
+// SpliceOpts tunes SpliceIdle. The zero value is Splice.
+type SpliceOpts struct {
+	// Idle closes both sides once neither has moved a byte for this long.
+	// Zero disables it. Setting it also routes the copy through plain
+	// Read/Write, so TCP splice(2) offload is not used.
+	Idle time.Duration
+}
+
+// SpliceIdle is Splice with an optional idle timeout. Works with any
+// io.ReadWriteCloser, it does not need deadlines.
+func SpliceIdle(a, b io.ReadWriteCloser, o SpliceOpts) (ab, ba int64) {
+	if o.Idle > 0 {
+		w := &idleWatch{}
+		w.touch()
+		a, b = &idleConn{a, w}, &idleConn{b, w}
+		stop := make(chan struct{})
+		defer close(stop)
+		go w.watch(o.Idle, stop, a, b)
+	}
 	done := make(chan struct{}, 2)
 	go func() {
 		ab, _ = io.Copy(b, a)
@@ -583,6 +606,60 @@ func Splice(a, b io.ReadWriteCloser) (ab, ba int64) {
 	_ = a.Close()
 	_ = b.Close()
 	return ab, ba
+}
+
+// idleWatch records the last byte moved on either side of a splice.
+type idleWatch struct{ last atomic.Int64 }
+
+func (w *idleWatch) touch() { w.last.Store(time.Now().UnixNano()) }
+
+// watch closes the conns once idle has elapsed since the last touch. It checks
+// at idle/4, so a connection is cut between idle and 1.25*idle after its last byte.
+func (w *idleWatch) watch(idle time.Duration, stop <-chan struct{}, conns ...io.Closer) {
+	t := time.NewTicker(max(idle/4, time.Millisecond))
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			if time.Since(time.Unix(0, w.last.Load())) >= idle {
+				for _, c := range conns {
+					_ = c.Close()
+				}
+				return
+			}
+		}
+	}
+}
+
+// idleConn touches the shared watch on every transfer and keeps half-close.
+type idleConn struct {
+	io.ReadWriteCloser
+	w *idleWatch
+}
+
+func (c *idleConn) Read(p []byte) (int, error) {
+	n, err := c.ReadWriteCloser.Read(p)
+	if n > 0 {
+		c.w.touch()
+	}
+	return n, err
+}
+
+func (c *idleConn) Write(p []byte) (int, error) {
+	n, err := c.ReadWriteCloser.Write(p)
+	if n > 0 {
+		c.w.touch()
+	}
+	return n, err
+}
+
+func (c *idleConn) CloseWrite() error {
+	if cw, ok := c.ReadWriteCloser.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return c.ReadWriteCloser.Close()
 }
 
 func closeWrite(c io.Closer) {
