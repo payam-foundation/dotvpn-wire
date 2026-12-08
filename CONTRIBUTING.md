@@ -22,9 +22,17 @@ See the "Development" section of `README.md` for build and test commands. Run th
 2. Commit with sign-off: `git commit -s`.
 3. Open a PR. The title must be a Conventional Commit (`feat: add X`, `fix(tunnel): Y`); it becomes the squash commit on `main`. Breaking change: `feat!: ...`.
 4. Required checks (tests, security, PR title, DCO) must pass. Merges are squash-only with a linear history.
-5. Releases are automated: release-please opens a release PR from the Conventional Commits on `main` (changelog and version bump). Merging it creates the tag `vX.Y.Z` and the release; the tag triggers the signed build. Never tag by hand.
+5. Releases are automated: release-please opens a release PR from the Conventional Commits on `main` (changelog and version bump). Merging it creates the tag `vX.Y.Z` and the GitHub Release; the tag re-runs CI and asserts `VERSION` matches. Never tag by hand.
 
 `dotvpn-wire` releases first; dependants pin an exact wire tag in `go.mod` and Dependabot opens the bump PR.
+
+## Release notes
+
+Feature and fix PRs must include a `## Release notes` section (or `none`).
+When release-please opens `chore(main): release X.Y.Z`, edit `CHANGELOG.md` on
+that PR before merge: rewrite squash titles into clear Added/Changed/Fixed
+bullets and Upgrade notes (Stalwart-style). Do not hand-create tags; do not
+open many parallel micro-PRs on the same files just to inflate the changelog.
 
 ### CI
 
@@ -50,6 +58,25 @@ git worktree remove ../.worktrees/<repo>/<slug>   # after the PR merges
 ```
 
 Inside a worktree the parent `go.work` does not list it, so run Go there with `GOWORK=off` (the pinned wire tag) or create a task-local `go.work` listing the worktrees you need.
+
+## Cross-repo release order
+
+When shared APIs move, release in this order and wait for each tag before bumping consumers:
+
+1. `dotvpn-wire` (protocol)
+2. `dotvpn-client` (shared engine for desktop and mobile)
+3. `dotvpn-relay` / `dotvpn-node` / `dotvpn-admin` as needed
+4. `dotvpn-android` (after bumping `.client-ref` to the client tag)
+5. `dotvpn-web` when it depends on new hub APIs
+
+`dotvpn-worker` and `dotvpn-dnstest` are independent. `dotvpn-lab` tracks stack pins after the above. Do not open many parallel micro-PRs on the same files to inflate changelogs.
+
+
+### Dependabot and private lab
+
+`evasion-gate` clones private `dotvpn-lab`. Add repository secret `CI_TOKEN` under
+**Settings → Secrets and variables → Dependabot** (same PAT used for release-please)
+so Dependabot PRs can run the gate. Without it, Dependabot evasion runs fail to clone lab.
 
 ## Licence of contributions
 
