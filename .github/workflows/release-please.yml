@@ -14,9 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # A PAT (contents + pull requests write) is needed so the release PR runs
+      # A PAT via org secret DOTVPN_CI_TOKEN (contents + pull requests write) is needed so the release PR runs
       # CI on the release PR and so the tag re-runs VERSION checks; the
       # default GITHUB_TOKEN alone often cannot. Wire has no binary signed-build job.
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          token: ${{ secrets.CI_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.DOTVPN_CI_TOKEN || secrets.GITHUB_TOKEN }}

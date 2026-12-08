@@ -4,7 +4,7 @@ name: evasion-gate
 # webtunnel, usque, smux) as its own PR. A bump there can change the ClientHello,
 # QUIC or tunnel shape without breaking a unit test, so such PRs must also pass
 # the dotvpn-lab fingerprint and censor suites before merge.
-# Dependabot PRs cannot read repository secrets: add CI_TOKEN as a Dependabot secret.
+# Dependabot uses org Dependabot secret DOTVPN_CI_TOKEN (Actions secrets are separate).
 
 on:
   pull_request:
@@ -39,7 +39,7 @@ jobs:
         with: {repository: payam-foundation/dotvpn-lab, ref: main, path: dotvpn-lab, persist-credentials: false}
       - if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {repository: payam-foundation/dotvpn-core, ref: main, path: dotvpn-core, token: "${{ secrets.CI_TOKEN }}", persist-credentials: false}
+        with: {repository: payam-foundation/dotvpn-core, ref: main, path: dotvpn-core, token: "${{ secrets.DOTVPN_CI_TOKEN }}", persist-credentials: false}
       - if: steps.scope.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {repository: payam-foundation/dotvpn-relay, ref: main, path: dotvpn-relay, persist-credentials: false}

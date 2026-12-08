@@ -74,9 +74,8 @@ When shared APIs move, release in this order and wait for each tag before bumpin
 
 ### Dependabot and private lab
 
-`evasion-gate` clones private `dotvpn-lab`. Add repository secret `CI_TOKEN` under
-**Settings → Secrets and variables → Dependabot** (same PAT used for release-please)
-so Dependabot PRs can run the gate. Without it, Dependabot evasion runs fail to clone lab.
+`evasion-gate` clones private `dotvpn-lab`. It uses the organization secret `DOTVPN_CI_TOKEN` (Actions + Dependabot stores under payam-foundation). Do not add per-repo `CI_TOKEN` copies.
+
 
 ## Licence of contributions
 
